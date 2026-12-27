@@ -339,7 +339,7 @@ h1{font-size:44px}
 <div id="mroot"></div>
 <div id="aroot"></div>
 <div id="toast" role="status"></div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Supabase SDK is loaded by the local-first bootstrap below. -->
 <script>
 {
 'use strict';
@@ -430,7 +430,7 @@ const TT_S=0,TT_E=24*60,ROW=40; // 30분 = 40px
 const S={books:{},children:{},exams:{},tasks:{},sessions:{},missions:{},live:{},settings:{}};
 const COLS=Object.keys(S);
 let storageError='',readOnly=false;
-let MODE='loading',client=null,account=null,member=null,loginError='',loginBusy=false,refreshBusy=false,refreshAgain=false,generation=0,writeVersion=0,processing=false,writeFailed=false;
+let MODE='loading',client=null,account=null,member=null,loginError='',loginEmail='',loginBusy=false,refreshBusy=false,refreshAgain=false,generation=0,writeVersion=0,processing=false,writeFailed=false;
 let operations=[];
 const UI={tab:'home',role:null,childId:null,date:today(),range:'7',timerPick:null,timerSubj:'',openEx:{},showPast:false,ttScroll:null};
 let lastToday=today();
@@ -539,7 +539,7 @@ document.addEventListener('focusout',()=>setTimeout(()=>{if(pending&&!ptrDown)fl
 const NAVS=[['home','오늘','today',['home']],['plan','플랜','plan',['tt','plan']],['timer','타이머','timer',['timer']],['exams','시험','exam',['exams']],['stats','기록','stat',['stats','books']]];
 function vRoot(){
   if(MODE==='login')return loginView();
-  if(MODE==='loading')return `<div class="page" style="justify-content:center;text-align:center;gap:18px"><div style="display:flex;justify-content:center">${mush('idle',120)}</div><h1>Komastudy<i class="reddot" style="margin-left:5px"></i></h1><p class="mut" role="status">가족 공부 기록을 불러오는 중…</p><button class="btn ghost" data-act="who">로그인 화면으로</button></div>`;
+  if(MODE==='loading')return `<div class="page" style="justify-content:center;text-align:center;gap:18px"><div style="display:flex;justify-content:center">${mush('idle',120)}</div><h1>Komastudy<i class="reddot" style="margin-left:5px"></i></h1><p class="mut" role="status">${client?'가족 공부 기록을 불러오는 중…':'로그인 모듈에 연결하는 중…'}</p>${client?'<button class="btn ghost" data-act="who">로그인 화면으로</button>':'<p class="mut small">연결이 원활하지 않으면 자동으로 다시 시도해요.</p>'}</div>`;
   if(!kids().length)return `<div class="page" style="justify-content:center;gap:18px"><h1>연결된 학습자가 없어요.</h1><p>가족 계정 설정을 확인해 주세요.</p><button class="btn" data-act="who">로그아웃</button></div>`;
   if(!S.children[UI.childId])UI.childId=kids()[0].id;
   if(UI.view&&!isParent()&&UI.view.n!=='notifications')UI.view=null;
@@ -846,10 +846,10 @@ const goalCells=v=>Array.from({length:24},(_,i)=>`<span class="${v/30-i>=1?'f':v
 function loginView(){
   return `<form class="page" id="cloudLogin" style="justify-content:center;max-width:460px"><div style="display:flex;justify-content:center">${mush('happy',120)}</div><div class="floor"></div>
   <h1 style="margin-top:26px;font-size:36px">Komastudy<i class="reddot" style="margin-left:5px"></i></h1><p class="mut" style="margin:6px 0 24px">가족과 함께 채워가는 공부 습관</p>
-  <label class="f"><span>이메일</span><input class="inp" name="email" type="email" required autocomplete="username" placeholder="이메일 주소"></label>
+  <label class="f"><span>이메일</span><input class="inp" name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="이메일 주소" value="${esc(loginEmail)}"></label>
   <label class="f"><span>비밀번호</span><input class="inp" name="password" type="password" required autocomplete="current-password" placeholder="비밀번호"></label>
   <button class="btn pri big" type="submit" ${loginBusy?'disabled':''}>${loginBusy?'로그인 중…':'로그인'}</button>
-  <p class="mut small" style="margin-top:14px">기존에 등록한 가족 계정으로 로그인해 주세요. 공부 기록은 기기 간에 동기화돼요.</p><p id="loginError" role="alert" style="margin-top:10px;color:var(--red)">${esc(loginError)}</p></form>`;
+  <p class="mut small" style="margin-top:14px">기존에 등록한 가족 계정으로 로그인해 주세요. 공부 기록은 기기 간에 동기화돼요.</p><p id="loginError" role="alert" style="margin-top:10px;color:var(--red)">${esc(loginError)}</p>${loginError?`<button type="button" class="btn big" style="margin-top:12px" data-act="retryLoginConnection" ${loginBusy?'disabled':''}>연결 다시 확인</button>`:''}</form>`;
 }
 /* ---------- 설정 및 백업 ---------- */
 const pageHead=(t,to)=>`<div style="display:flex;align-items:center;margin:4px 0 14px -14px"><button class="icon" data-act="goView" data-to="${to}" aria-label="뒤로">${ic('back',12)}</button><h1>${t}</h1></div>`;
@@ -1077,14 +1077,21 @@ async function enterCloud(user){
   member=ms[0];if(!['parent','child','student'].includes(member.role))throw Error('가족 계정 권한을 확인해 주세요.');
   UI.role=member.role==='parent'?'parent':'child';UI.childId=null;UI.tab='home';MODE='loading';render(true);await refreshCloud(true);
 }
+function loginMessage(e){
+  const code=String(e?.code||''),msg=String(e?.message||'');
+  if(code==='invalid_credentials'||/invalid login credentials/i.test(msg))return '이메일 또는 비밀번호가 맞지 않아요. 다시 확인해 주세요.';
+  if(code==='email_not_confirmed'||/email not confirmed/i.test(msg))return '이메일 인증이 완료되지 않았어요. 관리자에게 확인해 주세요.';
+  if(/failed to fetch|load failed|networkerror|network request failed|fetch failed|timeout|timed out/i.test(msg)||e?.name==='AuthRetryableFetchError')return '로그인 서버에 연결하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+  return msg||'인터넷 연결과 계정을 확인해 주세요.';
+}
 async function showLoginFailure(e){
-  resetCloud();loginError=e?.message||'인터넷 연결과 계정을 확인해 주세요.';loginBusy=false;render(true);
+  resetCloud();loginError=loginMessage(e);loginBusy=false;render(true);
 }
 document.addEventListener('submit',async e=>{
   if(e.target.id!=='cloudLogin')return;e.preventDefault();if(loginBusy)return;
-  const f=e.target,fd=new FormData(f),btn=f.querySelector('button[type=submit]');loginBusy=true;loginError='';if(btn){btn.disabled=true;btn.textContent='로그인 중…'}
-  try{if(!client)throw Error('로그인 모듈을 불러오지 못했어요. 인터넷 연결 후 새로고침해 주세요.');
-    const result=await client.auth.signInWithPassword({email:String(fd.get('email')).trim(),password:fd.get('password')});if(result.error)throw result.error;
+  const f=e.target,fd=new FormData(f),btn=f.querySelector('button[type=submit]');loginEmail=String(fd.get('email')||'').trim();loginBusy=true;loginError='';if(btn){btn.disabled=true;btn.textContent='로그인 중…'}
+  try{await ensureClient();
+    const result=await client.auth.signInWithPassword({email:loginEmail,password:fd.get('password')});if(result.error)throw result.error;
     await enterCloud(result.data.user);loginBusy=false;
   }catch(err){await showLoginFailure(err)}
   finally{loginBusy=false}
@@ -1092,21 +1099,67 @@ document.addEventListener('submit',async e=>{
 async function signOut(){
   if(processing){toast('저장이 끝날 때까지 잠시 기다려 주세요.');return}
   if(operations.length&&!await ask('아직 저장되지 않은 내용이 있어요. 백업 후 로그아웃하는 것을 권장합니다. 그래도 로그아웃할까요?','로그아웃','취소',true))return;
-  try{await detachPushOnLogout();if(client){const r=await client.auth.signOut({scope:'local'});if(r.error)throw r.error}resetCloud();loginError='';loginBusy=false;render(true)}catch(e){toast('로그아웃 실패: '+e.message)}
+  try{await detachPushOnLogout();if(client){const r=await client.auth.signOut({scope:'local'});if(r.error)throw r.error}resetCloud();loginEmail='';loginError='';loginBusy=false;render(true)}catch(e){toast('로그아웃 실패: '+e.message)}
 }
-async function boot(){
-  MODE='loading';render(true);
-  try{
-    if(!window.supabase?.createClient)throw Error('로그인 모듈 연결 실패. 인터넷 연결 후 새로고침해 주세요.');
-    client=window.supabase.createClient(URL2,KEY2,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
-    client.auth.onAuthStateChange((event,session)=>{
+/* Official Supabase SDK 2.95.0: load from the app's own GitHub Pages origin first.
+   Retry once with cache bypass, then use the same pinned and integrity-checked CDN copy. */
+const SDK_FILE='./supabase-2.95.0.js';
+const SDK_CDN='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.95.0/dist/umd/supabase.js';
+const SDK_INTEGRITY='sha384-XOgt1ZFimk4zHEFJt46uyOeRhPxz22jaYBEJlZAE8Ie/gBMAZv/K6K4iB5CnoMRX';
+let sdkLoading=null,clientInit=null,bootBusy=false;
+function sdkReady(){return typeof window.supabase?.createClient==='function'}
+function loadSdkScript(url,timeout){
+  return new Promise((resolve,reject)=>{
+    if(sdkReady()){resolve();return}
+    const script=document.createElement('script');let done=false;
+    const finish=(ok)=>{
+      if(done)return;done=true;clearTimeout(timer);script.onload=null;script.onerror=null;
+      if(ok&&sdkReady())resolve();else{script.remove();reject(Error('로그인 모듈 연결 실패'))}
+    };
+    const timer=setTimeout(()=>finish(false),timeout);
+    script.src=url;script.async=true;script.integrity=SDK_INTEGRITY;script.crossOrigin='anonymous';
+    script.onload=()=>finish(true);script.onerror=()=>finish(false);
+    document.head.appendChild(script);
+  });
+}
+async function ensureSdk(){
+  if(sdkReady())return;
+  if(sdkLoading)return sdkLoading;
+  sdkLoading=(async()=>{
+    for(const [url,ms] of [[SDK_FILE,6500],[SDK_FILE+'?retry='+Date.now(),8000],[SDK_CDN,8000]]){
+      if(sdkReady())return;
+      try{await loadSdkScript(url,ms);if(sdkReady())return}catch(_){}
+    }
+    throw Error('로그인 모듈 연결에 실패했어요. 인터넷 연결을 확인하고 아래 연결 다시 확인 버튼을 눌러 주세요.');
+  })();
+  try{await sdkLoading}finally{sdkLoading=null}
+}
+async function ensureClient(){
+  if(client)return client;
+  if(clientInit)return clientInit;
+  clientInit=(async()=>{
+    await ensureSdk();
+    const next=window.supabase.createClient(URL2,KEY2,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
+    next.auth.onAuthStateChange((event,session)=>{
       if(event==='SIGNED_OUT'||(account&&session?.user&&session.user.id!==account.id)){dropDevicePush();resetCloud();loginBusy=false;loginError='';setTimeout(()=>render(true),0)}
     });
+    client=next;
     setInterval(()=>refreshCloud(),10000);
-    const result=await client.auth.getSession();if(result.error)throw result.error;
-    if(result.data.session?.user)await enterCloud(result.data.session.user);else{MODE='login';render(true)}
-  }catch(e){await showLoginFailure(e)}
+    return client;
+  })();
+  try{return await clientInit}finally{clientInit=null}
 }
+async function boot(){
+  if(bootBusy||loginBusy)return;bootBusy=true;
+  MODE='loading';render(true);
+  try{
+    await ensureClient();render(true);
+    const result=await client.auth.getSession();if(result.error)throw result.error;
+    if(result.data.session?.user)await enterCloud(result.data.session.user);else{MODE='login';loginError='';render(true)}
+  }catch(e){await showLoginFailure(e)}
+  finally{bootBusy=false}
+}
+ACT.retryLoginConnection=()=>boot();
 const oldDelExam=ACT.delExam;ACT.delExam=async el=>{const e=S.exams[el.dataset.id];if(e&&(isParent()||e.by!=='parent')&&await ask('시험을 삭제할까요?','삭제','취소',true)){if(S.missions[e.id])del('missions',e.id);del('exams',e.id);closeModal()}};
 
 ACT.toggleArchivedBooks=()=>{UI.showArchivedBooks=!UI.showArchivedBooks;render(true)};
@@ -1236,7 +1289,7 @@ function vNotifications(){
   const item=(k,title,sub)=>`<label class="push-row"><span><b>${title}</b><small>${sub}</small></span><input type="checkbox" data-push="${k}" role="switch" ${f[k]?'checked':''}${disabled}></label>`;
   const at=(key,label)=>`<label class="push-time"><span>${label}</span><input type="time" step="60" data-push="${key}" value="${esc(f[key])}"${disabled}></label>`;
   return `<section style="max-width:700px;margin:auto"><div class="stack">${pageHead('알림 설정','')}
-  <div class="gbox"><div class="between" style="align-items:center"><h2>${st}</h2>${bell()}</div><p style="margin:8px 0 14px">아이폰과 아이패드에서 각각 한 번씩 연결해 주세요.</p>
+  <div class="gbox"><div class="between" style="align-items:center"><h2>${st}</h2>${bell()}</div><p style="margin:8px 0 14px">알림을 받을 각 기기에서 한 번씩 연결해 주세요.</p>
   ${p.error?`<p class="push-error" role="alert">${esc(p.error)}</p>`:''}
   ${p.message?`<p class="push-message" role="status">${esc(p.message)}</p>`:''}
   <div class="stack" style="gap:8px">
