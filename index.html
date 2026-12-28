@@ -437,7 +437,7 @@ let lastToday=today();
 
 const app=document.getElementById('app'),mroot=document.getElementById('mroot'),aroot=document.getElementById('aroot');
 const toastEl=document.getElementById('toast');let toastT;
-function toast(m){toastEl.textContent=writeFailed?storageError:operations.length&&/저장|등록|추가|완료|삭제|옮겼|보관|복원/.test(m)?'변경 내용을 클라우드에 저장 중이에요.':m;toastEl.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('on'),2600)}
+function toast(m){toastEl.textContent=writeFailed?storageError:operations.length&&/저장|등록|추가|완료|삭제|옮겼|보관|복원/.test(m)?(waiting?'이 기기에 보관했어요. 연결되면 저장해요.':'변경 내용을 클라우드에 저장 중이에요.'):m;toastEl.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('on'),2600)}
 
 /* ---------- 저장 ---------- */
 const CLOUD_COLS=new Set(['books','tasks','sessions','exams','missions','live']);
@@ -454,7 +454,9 @@ const chunks=(a,n=100)=>Array.from({length:Math.ceil(a.length/n)},(_,i)=>a.slice
    서버 저장이 끝나지 않은 변경을 이 기기에 계정별로 보관하고, 다음 로그인 때 이어서 저장한다.
    변경 하나 = {col, items:[{id, sid, was, now}]} · was: 바꾸기 전, now: 바꾼 뒤(null이면 삭제) */
 const BOX='komastudy_outbox_v1:',TAB_ID=uid();
-let held=[],boxOk=true,retryT=null,retryN=0;
+// waiting: 인터넷이 끊겨 대기함에 모으는 중. 이때는 계속 수정할 수 있다. (writeFailed는 수정을 막는다)
+let held=[],boxOk=true,retryT=null,retryN=0,waiting=false;
+const pendingCount=()=>new Set(operations.flatMap(o=>o.items.map(x=>o.col+'\n'+x.id))).size;
 const boxKey=user=>BOX+user+':'+TAB_ID;
 const readBox=k=>{try{const a=JSON.parse(localStorage.getItem(k)||'[]');return Array.isArray(a)?a.filter(o=>o&&typeof o.col==='string'&&Array.isArray(o.items)):[]}catch(e){return[]}};
 const boxKeys=pre=>{try{return Object.keys(localStorage).filter(k=>k.startsWith(pre))}catch(e){return[]}};
@@ -467,7 +469,7 @@ if(navigator.locks)navigator.locks.request(BOX+TAB_ID,()=>new Promise(()=>{})).c
 window.addEventListener('beforeunload',e=>{if(operations.length){e.preventDefault();e.returnValue=''}});
 window.addEventListener('online',()=>retryNow());
 const isNetError=e=>/failed to fetch|load failed|networkerror|network request failed|fetch failed|timeout|timed out/i.test(String(e?.message||''))||navigator.onLine===false;
-function retryNow(){clearTimeout(retryT);retryT=null;if(!account||!writeFailed)return;writeFailed=false;storageError='';void drain();scheduleRender()}
+function retryNow(){if(!account||processing||!(waiting||writeFailed))return;clearTimeout(retryT);retryT=null;if(writeFailed){writeFailed=false;storageError=''}void drain(true);scheduleRender()}
 async function runOp({col,items}){
   if(col==='children'){for(const {id,now} of items)checked(await client.from('students').update({name:now.name,daily_goal_minutes:now.goalMin}).eq('id',id).select('id').single());return}
   if(items[0].now){
@@ -481,17 +483,23 @@ async function runOp({col,items}){
   const remain=checked(await client.from('planner_records').select('record_id').eq('student_id',sid).eq('collection',col).in('record_id',ids));
   if(remain?.length)throw Error('기록 삭제 권한을 확인해 주세요.');
 }
-function enqueue(op){operations.push(op);saveBox();writeVersion++;scheduleRender();void drain()}
-async function drain(){
-  if(processing||writeFailed||!account||MODE!=='cloud')return;
+const NO_BOX='이 기기에 보관할 수 없어 변경 내용이 이 화면에만 있어요. 창을 닫지 말고 백업한 뒤 인터넷에 연결해 주세요.';
+function enqueue(op){
+  operations.push(op);saveBox();writeVersion++;
+  if(waiting&&!boxOk){waiting=false;writeFailed=true;storageError=NO_BOX;toast(storageError)}
+  scheduleRender();void drain();
+}
+async function drain(retry){
+  if(processing||writeFailed||(waiting&&!retry)||!account||MODE!=='cloud')return;
   const gen=generation;processing=true;
   try{
     while(operations.length&&gen===generation){
-      try{await runOp(operations[0]);if(gen!==generation)return;operations.shift();retryN=0;saveBox()}
-      catch(e){if(gen!==generation)return;writeFailed=true;const net=isNetError(e),first=!retryN;
-        storageError=(net?'인터넷 연결이 끊겨 아직 저장하지 못했어요. ':'클라우드 저장 실패. ')+(boxOk?'변경 내용은 이 기기에 보관했어요. ':'변경 내용이 이 화면에만 있으니 창을 닫지 말고 백업해 주세요. ')+(net?'연결되면 자동으로 다시 저장해요.':'다시 저장하거나 백업해 주세요. ('+(e.message||'연결 오류')+')');
+      try{await runOp(operations[0]);if(gen!==generation)return;operations.shift();retryN=0;waiting=false;saveBox()}
+      catch(e){if(gen!==generation)return;const net=isNetError(e),first=!retryN;
         if(net){clearTimeout(retryT);retryT=setTimeout(retryNow,Math.min(60000,5000*2**retryN));retryN++}
-        if(first)toast(storageError);break}
+        if(net&&boxOk){waiting=true;storageError='';if(first)toast('오프라인이에요. 계속 수정할 수 있고, 연결되면 저장해요.')}
+        else{waiting=false;writeFailed=true;storageError=net?NO_BOX:'클라우드 저장 실패. '+(boxOk?'변경 내용은 이 기기에 보관했어요. ':'변경 내용이 이 화면에만 있으니 창을 닫지 마세요. ')+'다시 저장하거나 백업해 주세요. ('+(e.message||'연결 오류')+')';if(first||!net)toast(storageError)}
+        break}
     }
   }finally{if(gen===generation){processing=false;if(!operations.length&&!writeFailed){storageError='';if(refreshAgain){refreshAgain=false;}void refreshCloud()}scheduleRender()}}
 }
@@ -550,7 +558,7 @@ function put(col,obj){putAll(col,[obj])}
 function del(col,id){delAll(col,[id])}
 const READ_ACTIONS=new Set(['retrySave','dropPending','backup','who','tab','nav','planSeg','planSubj','homeDay','planDay','planNav','planMode','dnav','range','settings','goView','selChild','goExam','openRow','tPick','toggleEx','past','toggleArchivedBooks','closeModal','ov','notifications','pushCheck','pushEnable','pushSave','pushTest','pushDisable']);
 function sync(){} // 클라우드 조회는 비동기로 수행; 편집 중 로컬 데이터 덮어쓰기 없음
-function syncRender(){void refreshCloud()}
+function syncRender(){if(waiting)retryNow();void refreshCloud()}
 window.addEventListener('focus',syncRender);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncRender()});
 
@@ -613,7 +621,7 @@ function vRoot(){
   ${near?`<button class="pill" data-act="goExam" data-id="${esc(near.id)}" aria-label="${esc(near.subject)} 시험 ${ddLabel(diffDays(today(),near.date))}"><i class="reddot"></i>${many?`<span class="wide">${esc(near.subject)}</span>`:esc(near.subject)} ${ddLabel(diffDays(today(),near.date))}</button>`:''}
   <button class="icon push-bell" data-act="notifications" title="알림 설정" aria-label="알림 설정">${bell()}${pushState.enabled?'<i class="on-dot"></i>':''}</button>
   ${isParent()?`<button class="icon" data-act="settings" title="설정과 백업" aria-label="설정과 백업">${ic('gear',22)}</button>`:`<button class="icon" data-act="who" title="로그아웃" aria-label="로그아웃">${ic('swap',20)}</button>`}</header><div class="wrap">`;
-  if(storageError||operations.length)h+=`<div class="note-bar" role="status">${storageError?esc(storageError):'클라우드에 저장하는 중… ('+operations.length+')'}${writeFailed?' <button class="btn sm" style="border-color:#fff;color:#fff;margin:8px 4px" data-act="retrySave">다시 저장</button><button class="btn sm" style="border-color:#fff;color:#fff" data-act="backup">백업</button><button class="btn sm" style="border-color:#fff;color:#fff;margin:8px 4px" data-act="dropPending">버리기</button>':''}</div>`;
+  if(storageError||operations.length)h+=`<div class="note-bar" role="status">${storageError?esc(storageError):waiting?'오프라인이에요. 변경 '+pendingCount()+'개를 이 기기에 보관 중이에요. <button class="btn sm" style="border-color:#fff;color:#fff;margin:4px 0 0 4px" data-act="retrySave">지금 저장</button>':'클라우드에 저장하는 중… ('+operations.length+')'}${writeFailed?' <button class="btn sm" style="border-color:#fff;color:#fff;margin:8px 4px" data-act="retrySave">다시 저장</button><button class="btn sm" style="border-color:#fff;color:#fff" data-act="backup">백업</button><button class="btn sm" style="border-color:#fff;color:#fff;margin:8px 4px" data-act="dropPending">버리기</button>':''}</div>`;
   h+=UI.view?({settings:vSettings,profile:vProfile,backup:vBackup,notifications:vNotifications}[UI.view.n]||vSettings)():({home:vHome,tt:vTT,plan:vPlan,timer:vTimer,exams:vExams,books:vBooks,stats:vStats}[UI.tab]||vHome)(c);
   return h+'</div></div>';
 }
@@ -1093,7 +1101,7 @@ const URL2='https://qfbnlhsulfyvzooajvtb.supabase.co';
 const KEY2='sb_publishable_0RKqvBpIkiUx48pHOwOjHA_7_xvCQyU';
 function resetCloud(){
   resetPushState();
-  generation++; for(const c of COLS)S[c]={};account=null;member=null;UI.role=null;UI.childId=null;UI.view=null;UI.tab='home';UI.date=today();UI.planDate=today();UI.planSubj=null;UI.timerPick=null;UI.timerSubj='';UI.ttScroll=null;UI.swipe=UI.openRow=null;UI.openEx={};UI.showArchivedBooks=false;operations=[];held=[];clearTimeout(retryT);retryN=0;writeFailed=false;processing=false;refreshBusy=false;refreshAgain=false;storageError='';mroot.innerHTML='';aroot.innerHTML='';MODE='login';
+  generation++; for(const c of COLS)S[c]={};account=null;member=null;UI.role=null;UI.childId=null;UI.view=null;UI.tab='home';UI.date=today();UI.planDate=today();UI.planSubj=null;UI.timerPick=null;UI.timerSubj='';UI.ttScroll=null;UI.swipe=UI.openRow=null;UI.openEx={};UI.showArchivedBooks=false;operations=[];held=[];clearTimeout(retryT);retryN=0;waiting=false;writeFailed=false;processing=false;refreshBusy=false;refreshAgain=false;storageError='';mroot.innerHTML='';aroot.innerHTML='';MODE='login';
 }
 async function allRecords(ids){
   if(!ids.length)return [];
